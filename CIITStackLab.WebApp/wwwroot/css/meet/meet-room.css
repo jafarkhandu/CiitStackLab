@@ -1190,3 +1190,210 @@ html,body{width:100%;min-height:100%;margin:0}
 .ciit-meet-control[data-meet-raise-hand][aria-pressed="true"]{border-color:rgba(245,191,91,.8);background:linear-gradient(145deg,rgba(148,104,42,.72),rgba(91,62,30,.75));color:#fff4d8;box-shadow:0 0 0 1px rgba(245,191,91,.14)}
 .ciit-meet-host-settings form[data-meet-chat-enabled-form]{display:flex;align-items:center;gap:10px}
 @media(max-width:700px){.ciit-meet-chat-panel{right:8px;bottom:96px;width:min(390px,calc(100vw - 16px));max-height:65vh}.ciit-meet-chat-heading{padding:14px}.ciit-meet-chat-messages{padding:10px}.ciit-meet-chat-compose{margin:0 10px}.ciit-meet-chat-footnote{margin-bottom:10px}}
+
+/* Stable gallery and explicit manual focus. The legacy speaker/pin layouts
+   do not apply to this gallery; each participant owns exactly one tile. */
+.ciit-meet-room-video-grid.ciit-meet-balanced-grid {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    flex: 1 1 0;
+    gap: 12px;
+    overflow: hidden;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-gallery {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    align-content: safe center;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #46566b transparent;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-tile {
+    container-type: size;
+    min-width: 0;
+    min-height: 0;
+    border-radius: 14px;
+    transition: border-color .18s ease, box-shadow .18s ease;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-gallery > .ciit-meet-video-tile {
+    flex: 0 0 auto;
+    width: var(--meet-tile-width, min(100%, 320px));
+    height: var(--meet-tile-height, 180px);
+    max-width: 100%;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-tile[hidden],
+.ciit-meet-balanced-grid .ciit-meet-focus[hidden] {
+    display: none !important;
+}
+
+.ciit-meet-balanced-grid.is-gallery-pinned {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(160px, 23%, 280px);
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-focus {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    padding: 2px;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-focus > .ciit-meet-video-tile {
+    flex: 1 1 auto;
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    min-height: 0;
+}
+
+.ciit-meet-balanced-grid.is-gallery-pinned .ciit-meet-gallery {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-content: normal;
+    align-items: stretch;
+    justify-content: flex-start;
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+.ciit-meet-balanced-grid.is-gallery-pinned .ciit-meet-gallery > .ciit-meet-video-tile {
+    width: 100%;
+    height: auto;
+    min-height: 110px;
+    aspect-ratio: 16 / 9;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-tile video {
+    object-fit: cover;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-tile.ciit-meet-screen-sharing video,
+.ciit-meet-balanced-grid .ciit-meet-focus .ciit-meet-video-tile video {
+    object-fit: contain;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-placeholder {
+    width: 100%;
+    min-width: 0;
+    padding: 24px 8px;
+    gap: 4px;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-avatar {
+    width: 40px;
+    height: 40px;
+    width: clamp(28px, 24cqh, 68px);
+    height: clamp(28px, 24cqh, 68px);
+    font-size: clamp(12px, 10cqh, 26px);
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-placeholder strong,
+.ciit-meet-balanced-grid .ciit-meet-video-placeholder small {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-tile:not(.ciit-meet-video-empty) .ciit-meet-video-placeholder strong {
+    display: none;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-name {
+    display: block;
+    bottom: 6px;
+    left: 6px;
+    max-width: calc(100% - 12px);
+    padding: 4px 7px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10px;
+    z-index: 2;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-pin {
+    top: 7px;
+    left: 7px;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-pin i {
+    font-size: 13px;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-screen-share-badge {
+    top: 8px;
+    left: 42px;
+    max-width: calc(100% - 82px);
+    padding: 4px 6px;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 9px;
+    z-index: 3;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-raised-hand {
+    top: 7px;
+    right: 7px;
+    left: auto;
+    width: 28px;
+    height: 28px;
+    font-size: 13px;
+}
+
+.ciit-meet-balanced-grid .ciit-meet-video-you {
+    top: 39px;
+    right: 7px;
+}
+
+.ciit-meet-room-page:has(.ciit-meet-balanced-grid) {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+}
+
+.ciit-meet-room-page:has(.ciit-meet-balanced-grid) > .ciit-meet-room-header,
+.ciit-meet-room-page:has(.ciit-meet-balanced-grid) .ciit-meet-controls-glass {
+    flex-shrink: 0;
+}
+
+@media (max-width: 700px) {
+    .ciit-meet-room-video-grid.ciit-meet-balanced-grid.is-gallery-pinned {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) 116px;
+    }
+
+    .ciit-meet-balanced-grid.is-gallery-pinned .ciit-meet-gallery {
+        flex-direction: row;
+        align-items: stretch;
+        overflow-x: auto;
+        overflow-y: hidden;
+    }
+
+    .ciit-meet-balanced-grid.is-gallery-pinned .ciit-meet-gallery > .ciit-meet-video-tile {
+        width: 180px;
+        height: 102px;
+        min-height: 0;
+    }
+}
