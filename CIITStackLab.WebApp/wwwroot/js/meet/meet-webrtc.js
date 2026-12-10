@@ -47,11 +47,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     window.ciitMeetPrepareIce = prepareIce;
 
-    const audioMeters = new Map();
     const pendingAudio = new Set();
-    let audioContext = null;
-    let localAudioMeter = null;
-    let activeSpeakerTile = null;
     const localStream = new MediaStream();
     let screenStream = null;
     let localVideo = grid.querySelector(".ciit-meet-video-self video");
@@ -68,6 +64,67 @@ document.addEventListener("DOMContentLoaded", () => {
         share: true
     };
     const deviceRequests = { mic: 0, camera: 0, share: 0 };
+
+    // One gallery contains the participant tiles; manual pinning moves the
+    // original tile into a separate focus stage, never clones it.
+    const gallery = document.createElement("div");
+    gallery.className = "ciit-meet-gallery";
+    const focus = document.createElement("div");
+    focus.className = "ciit-meet-focus";
+    focus.hidden = true;
+    [...grid.children].forEach(tile => gallery.append(tile));
+    grid.append(focus, gallery);
+    grid.classList.add("ciit-meet-balanced-grid");
+
+    const calculateGalleryTileWidth = (width, height, count) => {
+        const gap = 12;
+        const minWidth = Math.min(160, width);
+        const maxColumns = Math.min(count, Math.max(1, Math.floor((width + gap) / (minWidth + gap))));
+        let bestWidth = 0;
+
+        for (let columns = 1; columns <= maxColumns; columns += 1) {
+            const rows = Math.ceil(count / columns);
+            const widthLimit = (width - gap * (columns - 1)) / columns;
+            const heightLimit = (height - gap * (rows - 1)) / rows * 16 / 9;
+            bestWidth = Math.max(bestWidth, Math.min(widthLimit, heightLimit));
+        }
+
+        // On small screens, keep tiles readable and let the gallery scroll.
+        return Math.max(minWidth, Math.floor(bestWidth));
+    };
+
+    const updateGalleryLayout = () => {
+        if (grid.classList.contains("is-gallery-pinned")) return;
+        const count = [...gallery.children].filter(tile => !tile.hidden).length;
+        const width = gallery.clientWidth;
+        const height = gallery.clientHeight;
+        if (!count || !width || !height) return;
+
+        const tileWidth = calculateGalleryTileWidth(width, height, count);
+        gallery.style.setProperty("--meet-tile-width", tileWidth + "px");
+        gallery.style.setProperty("--meet-tile-height", Math.floor(tileWidth * 9 / 16) + "px");
+    };
+
+    const galleryObserver = typeof ResizeObserver === "function"
+        ? new ResizeObserver(updateGalleryLayout)
+        : null;
+    galleryObserver?.observe(gallery);
+    window.addEventListener("resize", updateGalleryLayout);
+    updateGalleryLayout();
+
+    const selfShareBadge = document.createElement("span");
+    selfShareBadge.className = "ciit-meet-screen-share-badge";
+    selfShareBadge.hidden = true;
+    selfShareBadge.innerHTML = '<i class="bi bi-display"></i> Sharing screen';
+    selfTile?.append(selfShareBadge);
+
+    const updateCameraControl = () => {
+        if (!cameraButton) return;
+        cameraButton.disabled = !mediaPermissions.camera || Boolean(screenStream);
+        cameraButton.title = !mediaPermissions.camera
+            ? "The host disabled this control."
+            : screenStream ? "Stop sharing your screen to use the camera." : "";
+    };
 
     const updateAudioButton = () => {
         if (enableAudioButton) enableAudioButton.hidden = pendingAudio.size === 0;
@@ -102,6 +159,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (button) {
                 button.disabled = !allowed;
                 button.title = allowed ? "" : "The host disabled this control.";
+                if (kind === "camera") updateCameraControl();
             }
             if (allowed || !changed) return;
             if (kind === "share") stopScreenShare();
@@ -171,69 +229,21 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!localVideo) return;
         const preview = screenStream ?? localStream;
         const hasVideo = preview.getVideoTracks().some(track => track.readyState === "live" && track.enabled);
-        localVideo.srcObject = hasVideo ? preview : null;
-        localVideo.hidden = !hasVideo;
-        if (localPlaceholder) localPlaceholder.hidden = hasVideo;
-    };
-
-    const ensureAudioContext = () => {
-        if (!audioContext) {
-            const AudioContextType = window.AudioContext || window.webkitAudioContext;
-            if (AudioContextType) audioContext = new AudioContextType();
+        const sharing = Boolean(screenStream);
+        if (localVideo.srcObject !== (hasVideo ? preview : null)) {
+            localVideo.srcObject = hasVideo ? preview : null;
         }
-        if (audioContext?.state === "suspended") audioContext.resume().catch(() => {});
-        return audioContext;
+        localVideo.hidden = !hasVideo;
+        localVideo.setAttribute("aria-label", sharing ? "Your shared screen" : "Your camera");
+        if (localPlaceholder) localPlaceholder.hidden = hasVideo;
+        selfTile?.classList.toggle("ciit-meet-screen-sharing", sharing && hasVideo);
+        selfShareBadge.hidden = !sharing;
+        updateCameraControl();
     };
 
     enableAudioButton?.addEventListener("click", () => {
-        ensureAudioContext();
         pendingAudio.forEach(playRemoteAudio);
     });
-
-    const createAudioMeter = stream => {
-        const context = ensureAudioContext();
-        if (!context) return null;
-        const source = context.createMediaStreamSource(stream);
-        const analyser = context.createAnalyser();
-        analyser.fftSize = 512;
-        source.connect(analyser);
-        return { source, analyser, data: new Uint8Array(analyser.fftSize) };
-    };
-
-    const readAudioLevel = meter => {
-        if (!meter) return 0;
-        meter.analyser.getByteTimeDomainData(meter.data);
-        let sum = 0;
-        for (const value of meter.data) {
-            const normalized = (value - 128) / 128;
-            sum += normalized * normalized;
-        }
-        return Math.sqrt(sum / meter.data.length);
-    };
-
-    const updateActiveSpeaker = () => {
-        if (document.hidden || pinnedTile || audioContext?.state !== "running") return;
-        let loudestTile = null;
-        let loudestLevel = 0.035;
-        const localLevel = readAudioLevel(localAudioMeter);
-        if (localLevel > loudestLevel) {
-            loudestLevel = localLevel;
-            loudestTile = selfTile;
-        }
-        peers.forEach((peer, peerId) => {
-            const level = readAudioLevel(audioMeters.get(peerId));
-            if (level > loudestLevel) {
-                loudestLevel = level;
-                loudestTile = peer.tile.tile;
-            }
-        });
-        if (activeSpeakerTile === loudestTile) return;
-        activeSpeakerTile?.classList.remove("ciit-meet-video-active-speaker");
-        activeSpeakerTile = loudestTile;
-        activeSpeakerTile?.classList.add("ciit-meet-video-active-speaker");
-    };
-
-    const activeSpeakerTimer = window.setInterval(updateActiveSpeaker, 180);
 
     if (selfTile && !selfTile.querySelector(".ciit-meet-video-pin")) {
         const selfPin = document.createElement("button");
@@ -252,38 +262,37 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     };
 
-    const removeScreenTile = peer => {
-        if (!peer.screenTile) return;
-        peer.screenTile.video.srcObject = null;
-        peer.screenTile.tile.remove();
-        peer.screenTile = null;
-    };
-
     const applyParticipantStreamState = peer => {
         const active = track => track.readyState === "live" && track.enabled && !track.muted;
         const tracks = [...peer.remoteVideoTracks.values()].filter(entry => active(entry.track));
-        let screenTrack = tracks.find(entry => entry.isScreen && (peer.remoteScreenMid !== null
-            ? peer.screenSharing !== false && entry.mid === peer.remoteScreenMid
-            : entry.streamIds.includes(peer.remoteScreenStreamId)))?.track;
+        // Resolve the track role using the latest negotiated metadata.
+        const isScreen = entry => peer.remoteScreenMid !== null
+            ? entry.mid === peer.remoteScreenMid
+            : peer.remoteScreenStreamId !== null && entry.streamIds.includes(peer.remoteScreenStreamId);
+        let screenTrack = peer.screenSharing !== false
+            ? tracks.find(isScreen)?.track
+            : undefined;
         if (!peer.hasScreenMetadata && peer.screenSharing) {
-            // Older room scripts sent two video tracks without marking their streams.
+            // Compatibility with older scripts that did not identify screen tracks.
             screenTrack = tracks[1]?.track ?? (peer.cameraEnabled === false ? tracks[0]?.track : undefined);
         }
-        const cameraTrack = tracks.find(entry => !entry.isScreen && entry.track !== screenTrack)?.track;
-        const cameraActive = peer.cameraEnabled !== false && Boolean(cameraTrack);
-        setVideoTrack(peer.tile.video, cameraTrack);
-        peer.tile.video.hidden = !cameraActive;
-        peer.tile.placeholder.hidden = cameraActive;
-        peer.tile.tile.classList.toggle("ciit-meet-camera-off", !cameraActive);
 
-        if (screenTrack) {
-            peer.screenTile ??= createRemoteScreenTile(peer.id, peer.tile.tile.dataset.peerDisplayName);
-            setVideoTrack(peer.screenTile.video, screenTrack);
-        } else {
-            removeScreenTile(peer);
-        }
+        const sharing = peer.screenSharing === true || Boolean(screenTrack);
+        const cameraTrack = tracks.find(entry => !isScreen(entry) && entry.track !== screenTrack)?.track;
+        const visibleTrack = sharing ? screenTrack : peer.cameraEnabled !== false ? cameraTrack : undefined;
+        const hasVideo = Boolean(visibleTrack);
+
+        setVideoTrack(peer.tile.video, visibleTrack);
+        peer.tile.video.hidden = !hasVideo;
+        peer.tile.video.setAttribute("aria-label", sharing ? "Participant shared screen" : "Meeting participant video");
+        peer.tile.placeholder.hidden = hasVideo;
+        const detail = peer.tile.placeholder.querySelector("small");
+        if (detail) detail.textContent = sharing ? "Connecting shared screen…" : "Camera is off";
+        peer.tile.tile.classList.toggle("ciit-meet-camera-off", !hasVideo);
+        peer.tile.tile.classList.toggle("ciit-meet-screen-sharing", sharing && hasVideo);
+
         const badge = peer.tile.tile.querySelector("[data-peer-screen-share-state]");
-        if (badge) badge.hidden = !screenTrack;
+        if (badge) badge.hidden = !sharing;
     };
 
     const addLocalTrackToPeer = (peer, track) => {
@@ -406,75 +415,77 @@ document.addEventListener("DOMContentLoaded", () => {
         nameBadge.append(document.createTextNode(displayName + " "), micState);
 
         tile.append(video, audio, placeholder, shareBadge, raisedHandBadge, nameBadge, pin);
-        grid.append(tile);
+        gallery.append(tile);
         if (waitingTile) waitingTile.hidden = true;
+        updateGalleryLayout();
         return { tile, video, audio, placeholder };
     };
 
-    const createRemoteScreenTile = (peerId, displayName) => {
-        const tile = document.createElement("article");
-        tile.className = "ciit-meet-video-tile ciit-meet-video-remote ciit-meet-screen-sharing";
-        tile.dataset.peerConnectionId = peerId + "-screen";
-        tile.dataset.peerDisplayName = displayName;
-        const video = document.createElement("video");
-        video.autoplay = true;
-        video.playsInline = true;
-        video.muted = true;
-        video.setAttribute("aria-label", displayName + " screen share");
-        const label = document.createElement("span");
-        label.className = "ciit-meet-video-name";
-        label.textContent = displayName + " screen";
-        tile.append(video, label);
-        grid.append(tile);
-        if (waitingTile) waitingTile.hidden = true;
-        return { tile, video };
+    let pinnedTile = null;
+    let pinReturnAnchor = null;
+
+    const resumeTileMedia = tile => {
+        const video = tile.querySelector("video");
+        if (video?.srcObject) video.play()?.catch(() => {});
+        const audio = tile.querySelector("audio");
+        if (audio?.srcObject) playRemoteAudio(audio);
     };
 
-    let pinnedTile = null;
+    const clearPinnedTile = () => {
+        if (!pinnedTile) return;
+        const tile = pinnedTile;
+        pinnedTile = null;
+        tile.classList.remove("ciit-meet-video-pinned");
+        const button = tile.querySelector(".ciit-meet-video-pin");
+        button?.setAttribute("aria-pressed", "false");
+        button?.setAttribute("aria-label", "Pin participant");
+
+        if (pinReturnAnchor?.parentNode === gallery) pinReturnAnchor.replaceWith(tile);
+        else gallery.append(tile);
+        pinReturnAnchor = null;
+        focus.hidden = true;
+        grid.classList.remove("is-gallery-pinned");
+        resumeTileMedia(tile);
+        updateGalleryLayout();
+    };
+
     const togglePinnedTile = (tile, button) => {
         if (pinnedTile === tile) {
-            pinnedTile = null;
-            tile.classList.remove("ciit-meet-video-pinned");
-            button?.setAttribute("aria-pressed", "false");
-            button?.setAttribute("aria-label", "Pin participant");
-            grid.classList.remove("has-pinned-tile");
-        } else {
-            grid.querySelectorAll(".ciit-meet-video-pinned").forEach(item => item.classList.remove("ciit-meet-video-pinned"));
-            grid.querySelectorAll(".ciit-meet-video-pin[aria-pressed='true']").forEach(item => {
-                item.setAttribute("aria-pressed", "false");
-                item.setAttribute("aria-label", "Pin participant");
-            });
-            pinnedTile = tile;
-            tile.classList.add("ciit-meet-video-pinned");
-            button?.setAttribute("aria-pressed", "true");
-            button?.setAttribute("aria-label", "Unpin participant");
-            grid.classList.add("has-pinned-tile");
+            clearPinnedTile();
+            return;
         }
+
+        clearPinnedTile();
+        pinReturnAnchor = document.createComment("Pinned participant position");
+        tile.before(pinReturnAnchor);
+        pinnedTile = tile;
+        tile.classList.add("ciit-meet-video-pinned");
+        button?.setAttribute("aria-pressed", "true");
+        button?.setAttribute("aria-label", "Unpin participant");
+        focus.append(tile);
+        focus.hidden = false;
+        grid.classList.add("is-gallery-pinned");
+        resumeTileMedia(tile);
     };
 
     const removePeer = peerId => {
         const peer = peers.get(peerId);
         if (!peer) return;
         peers.delete(peerId);
-        if (pinnedTile === peer.tile.tile) {
-            pinnedTile = null;
-            grid.classList.remove("has-pinned-tile");
-        }
+        if (pinnedTile === peer.tile.tile) clearPinnedTile();
         window.clearTimeout(peer.recoveryTimer);
         peer.connection.ontrack = null;
         peer.connection.onicecandidate = null;
         peer.connection.onnegotiationneeded = null;
         peer.connection.oniceconnectionstatechange = null;
         peer.connection.close();
-        audioMeters.get(peerId)?.source.disconnect();
-        audioMeters.delete(peerId);
         peer.tile.audio.srcObject = null;
         peer.tile.video.srcObject = null;
         pendingAudio.delete(peer.tile.audio);
         updateAudioButton();
-        removeScreenTile(peer);
         peer.tile.tile.remove();
         if (waitingTile && !peers.size) waitingTile.hidden = false;
+        updateGalleryLayout();
     };
 
     const sendSignal = (peerId, signalType, signalData) =>
@@ -540,7 +551,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 const placeholder = existing.tile.placeholder;
                 placeholder.querySelector("strong").textContent = displayName;
                 placeholder.querySelector("span").textContent = displayName.trim().charAt(0).toUpperCase();
-                removeScreenTile(existing);
                 applyParticipantStreamState(existing);
             }
             return existing;
@@ -567,7 +577,6 @@ document.addEventListener("DOMContentLoaded", () => {
             hasScreenMetadata: false,
             screenSender: null,
             screenTransceiver: null,
-            screenTile: null,
             recoveryTimer: null,
             restartAttempts: 0
         };
@@ -589,8 +598,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 const audio = peer.tile.audio;
                 const stream = new MediaStream([track]);
                 audio.srcObject = stream;
-                audioMeters.get(peerId)?.source.disconnect();
-                audioMeters.set(peerId, createAudioMeter(stream));
                 const play = () => {
                     if (audio.srcObject === stream) playRemoteAudio(audio);
                 };
@@ -598,8 +605,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 track.onended = () => {
                     if (audio.srcObject !== stream) return;
                     audio.srcObject = null;
-                    audioMeters.get(peerId)?.source.disconnect();
-                    audioMeters.delete(peerId);
                     pendingAudio.delete(audio);
                     updateAudioButton();
                 };
@@ -607,8 +612,7 @@ document.addEventListener("DOMContentLoaded", () => {
             } else if (track.kind === "video") {
                 const streamIds = event.streams.map(stream => stream.id);
                 const mid = event.transceiver.mid;
-                const isScreen = (mid !== null && mid === peer.remoteScreenMid) || streamIds.includes(peer.remoteScreenStreamId);
-                peer.remoteVideoTracks.set(track.id, { track, mid, streamIds, isScreen });
+                peer.remoteVideoTracks.set(track.id, { track, mid, streamIds });
                 const updateVideo = () => {
                     if (isCurrentPeer(peer)) applyParticipantStreamState(peer);
                 };
@@ -718,7 +722,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     const setTrackEnabled = async (kind, enabled) => {
-        if (mediaCleanupCompleted) return;
+        if (mediaCleanupCompleted || (kind === "camera" && enabled && screenStream)) return;
         const mediaKind = kind === "mic" ? "audio" : "video";
         const requestId = ++deviceRequests[kind];
         const existingTrack = localStream.getTracks().find(track => track.kind === mediaKind);
@@ -745,10 +749,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 const track = stream.getTracks().find(item => item.kind === mediaKind);
                 if (!track) throw new Error("The selected device did not return a media track.");
                 localStream.addTrack(track);
-                if (mediaKind === "audio") {
-                    localAudioMeter?.source.disconnect();
-                    localAudioMeter = createAudioMeter(localStream);
-                }
                 peers.forEach(peer => addLocalTrackToPeer(peer, track));
                 track.onended = () => {
                     if (localStream.getTracks().includes(track)) {
@@ -763,10 +763,6 @@ document.addEventListener("DOMContentLoaded", () => {
             });
             localStream.removeTrack(existingTrack);
             existingTrack.stop();
-            if (mediaKind === "audio") {
-                localAudioMeter?.source.disconnect();
-                localAudioMeter = null;
-            }
         }
 
         setToggleVisual(kind === "mic" ? micButton : cameraButton, kind, enabled);
@@ -857,6 +853,11 @@ document.addEventListener("DOMContentLoaded", () => {
             screenTrack.onended = () => {
                 if (screenStream === stream) stopScreenShare();
             };
+
+            // Sharing replaces the camera in the participant tile. Stop capture
+            // and invalidate pending camera requests; do not silently restart it.
+            await setTrackEnabled("camera", false);
+            if (mediaCleanupCompleted || screenStream !== stream) return;
             peers.forEach(addScreenTrackToPeer);
             publishPeerMediaState("share", true);
             saveMediaPreference("share", true);
@@ -949,7 +950,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const cleanUpMedia = (preserveSharePreference = false) => {
         if (mediaCleanupCompleted) return;
         mediaCleanupCompleted = true;
-        window.clearInterval(activeSpeakerTimer);
+        galleryObserver?.disconnect();
+        window.removeEventListener("resize", updateGalleryLayout);
         if (!preserveSharePreference) saveMediaPreference("share", false);
 
         // Stop every capture track immediately so the browser releases the
@@ -966,11 +968,10 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (localPlaceholder) localPlaceholder.hidden = false;
 
-        localAudioMeter?.source.disconnect();
-        localAudioMeter = null;
+        clearPinnedTile();
+        selfTile?.classList.remove("ciit-meet-screen-sharing");
+        selfShareBadge.hidden = true;
         window.ciitMeetResetPeers();
-        audioContext?.close().catch(() => {});
-        audioContext = null;
         if (connection.state === "Connected") connection.invoke("LeavePeerRoom", sessionId).catch(() => {});
     };
     window.ciitMeetWebRtcCleanup = cleanUpMedia;
